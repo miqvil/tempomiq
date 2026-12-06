@@ -1,34 +1,48 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // Cada usuario tiene su "cajón": users/{su-id-de-Google}/...
-    // Solo puede entrar en SU cajón, con una sesión de Google válida.
-    match /users/{uid}/{document=**} {
-      allow read, write: if request.auth != null
-                         && request.auth.uid == uid
-                         && request.auth.token.email_verified == true
-                         && request.auth.token.email != null;
+    function owner(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
     }
-
-    // Validación adicional para registros de tiempo (entries)
+    function optionalId(value) {
+      return value == null || (value is string && value.size() > 0 && value.size() <= 256);
+    }
+    function validMeta(d) {
+      return d.keys().hasOnly(['schema','clients','projects','tasks','running','lastSel','lastBackup'])
+        && d.keys().hasAll(['schema','clients','projects','tasks'])
+        && d.schema == 1
+        && d.clients is list && d.clients.size() <= 1000
+        && d.projects is list && d.projects.size() <= 5000
+        && d.tasks is list && d.tasks.size() <= 10000
+        && (d.get('running',null) == null || d.running is map)
+        && (d.get('lastSel',null) == null || d.lastSel is map)
+        && (d.get('lastBackup',null) == null || d.lastBackup is number);
+    }
+    function validEntry(d, entryId) {
+      return d.keys().hasAll(['id','start','end','clientId'])
+        && d.keys().hasOnly(['id','start','end','clientId','projectId','taskId','note','rate','rateManual'])
+        && entryId.size() <= 256
+        && d.id == entryId
+        && d.start is number && d.end is number && d.end >= d.start
+        && optionalId(d.clientId)
+        && optionalId(d.get('projectId',null))
+        && optionalId(d.get('taskId',null))
+        && (d.get('note',null) == null || (d.note is string && d.note.size() <= 10000))
+        && (d.get('rate',null) == null || d.rate is number)
+        && (d.get('rateManual',null) == null || d.rateManual is bool);
+    }
+    match /users/{uid} {
+      allow read: if owner(uid);
+      allow create, update: if owner(uid) && validMeta(request.resource.data);
+      // La aplicación vacía el documento, no lo elimina.
+    }
     match /users/{uid}/entries/{entryId} {
-      allow read, write: if request.auth != null
-                         && request.auth.uid == uid
-                         && request.auth.token.email_verified == true
-                         && request.auth.token.email != null
-                         && request.resource.data.keys().hasAll(['start', 'end', 'clientId'])
-                         && request.resource.data.start is number
-                         && request.resource.data.end is number;
+      allow read, delete: if owner(uid);
+      allow create, update: if owner(uid) && validEntry(request.resource.data, entryId);
     }
-
-    // Todo lo demás está prohibido por defecto (no hace falta escribirlo).
+    // Sin comodines permisivos: todas las demás rutas quedan denegadas.
   }
 }
-
-// ── OPCIONAL: permitir solo a una lista de personas ──────────────────
-// Si en vez de "cualquier cuenta de Google" quieres solo unas concretas,
-// cambia la línea "&& request.auth.token.email_verified == true;" por:
-//
-//   && request.auth.token.email_verified == true
-//   && request.auth.token.email in ["persona1@gmail.com", "persona2@gmail.com"];
