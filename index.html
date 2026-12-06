@@ -380,7 +380,7 @@ select.nat{display:none!important}
   <section data-view="data" hidden>
     <div class="card">
       <h2>Dónde están tus datos</h2>
-      <p class="small">Se guardan en tu base de datos de Firebase (en la nube de Google), vinculados a tu cuenta. Entres desde el dispositivo que entres, verás los mismos datos, sincronizados al momento. Si te quedas sin conexión, la app sigue funcionando y sube los cambios cuando vuelve.</p>
+      <p class="small">Utiliza la app solo en dispositivos de confianza: la caché local puede conservar datos aunque cierres sesión. En un dispositivo compartido, cierra sesión y, después de sincronizar, borra los datos del sitio desde el navegador. Se guardan en tu base de datos de Firebase (en la nube de Google), vinculados a tu cuenta. Entres desde el dispositivo que entres, verás los mismos datos, sincronizados al momento. Si te quedas sin conexión, la app sigue funcionando y sube los cambios cuando vuelve.</p>
     </div>
     <div class="card">
       <h2>Copia de seguridad extra</h2>
@@ -455,12 +455,12 @@ select.nat{display:none!important}
    ========================================================= */
 import { firebaseConfig } from './firebase-config.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js';
-import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut, connectAuthEmulator, signInWithCredential }
+import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut }
   from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js';
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, onSnapshot, setDoc, deleteDoc, writeBatch, getDocs, query, where, limit, connectFirestoreEmulator }
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, onSnapshot, setDoc, deleteDoc, writeBatch, getDocs, getDocsFromServer, query, where, limit }
   from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js';
 
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.6.1';
 const LONG_TIMER_H = 10;       // horas a partir de las cuales se pide revisar un temporizador olvidado
 const HISTORY_MONTHS = 3;     // meses que se cargan (y sincronizan en tiempo real) al abrir la app
 const SCHEMA = 1;              // súbelo cuando cambie la estructura de datos y añade una migración
@@ -480,6 +480,7 @@ const LEGACY_KEY = 'temporizador.data'; // datos de la v0.1 (guardados en el nav
 /* ---------- Utilidades ---------- */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeColor = (value, fallback='#888888') => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
 const pad = n => String(n).padStart(2,'0');
 function fmtClock(ms){ const s=Math.max(0,Math.floor(ms/1000)); return `${Math.floor(s/3600)}:${pad(Math.floor(s/60)%60)}:${pad(s%60)}`; }
 function fmtDur(ms){ const m=Math.round(ms/60000); return `${Math.floor(m/60)}h ${pad(m%60)}m`; }
@@ -502,6 +503,7 @@ function showGate(msg, withLogin){
 
 /* ---------- Ventanas propias (sustituyen a alert/confirm/prompt del navegador) ---------- */
 function ask({ title, text='', input=false, value='', placeholder='', ok='Aceptar', cancel='Cancelar', danger=false, inputmode='text' }){
+  const epoch = sessionEpoch;
   return new Promise(resolve => {
     closePop();
     const d=$('#ask'), inp=$('#askInput');
@@ -514,7 +516,7 @@ function ask({ title, text='', input=false, value='', placeholder='', ok='Acepta
     d.showModal();
     if (input){ inp.focus(); inp.select(); } else $('#askOk').focus();
     d.addEventListener('close', () => {
-      const yes = d.returnValue === 'ok';
+      const yes = activeSession(epoch) && d.returnValue === 'ok';
       resolve(input ? (yes ? inp.value : null) : yes);
     }, { once:true });
   });
@@ -577,7 +579,7 @@ function syncPicker(sel){
   const b = enhance(sel), o = sel.selectedOptions[0];
   const pl = b.querySelector('.pl'), dot = b.querySelector('.pdot');
   pl.textContent = o ? o.textContent : ''; pl.classList.toggle('ph', !o || o.value === '');
-  dot.hidden = !o?.dataset.color; dot.style.background = o?.dataset.color || '';
+  dot.hidden = !o?.dataset.color; dot.style.background = o?.dataset.color ? safeColor(o.dataset.color) : '';
 }
 let pendingName = null;   // nombre escrito en el buscador para "Crear «…»"
 function openPicker(sel){
@@ -604,7 +606,7 @@ function openPicker(sel){
         else if (!typed) items.push({ v:NEW, t:newOpt.textContent, create:true });
       }
       hl = Math.max(0, items.findIndex(i => i.v === sel.value && !i.create)); if (q) hl = 0;
-      list.innerHTML = items.length ? items.map((i,k) => `<div class="opt${i.ph?' ph':''}${i.create?' create':''}${i.v===sel.value&&!i.create?' sel':''}${k===hl?' hl':''}" data-k="${k}" role="option">${i.c?`<span class="odot" style="background:${esc(i.c)}"></span>`:''}<span>${esc(i.t)}</span></div>`).join('')
+      list.innerHTML = items.length ? items.map((i,k) => `<div class="opt${i.ph?' ph':''}${i.create?' create':''}${i.v===sel.value&&!i.create?' sel':''}${k===hl?' hl':''}" data-k="${k}" role="option">${i.c?`<span class="odot" style="background:${safeColor(i.c)}"></span>`:''}<span>${esc(i.t)}</span></div>`).join('')
         : '<div class="opt none">Sin resultados</div>';
       list.querySelector('.hl')?.scrollIntoView({ block:'nearest' });
     };
@@ -645,7 +647,7 @@ const META_FIELDS = ['schema','clients','projects','tasks','running','lastSel','
 function emptyDb(){ return { schema:SCHEMA, clients:[], projects:[], tasks:[], entries:[], running:null, lastSel:null, lastBackup:null }; }
 // Cada vez que cambie la estructura, añade aquí un paso: if (d.schema < 2) { ...; d.schema = 2; }
 function migrate(d){
-  d = Object.assign(emptyDb(), d);
+  d = { ...emptyDb(), ...d };
   if (!d.schema) d.schema = 1;
   return d;
 }
@@ -673,6 +675,8 @@ const amountOf = e => effRate(e) * (e.end - e.start) / 3600000;
 const configured = firebaseConfig && firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith('PEGA');
 let auth, fs, user=null, metaRef=null, entriesRef=null, unsubs=[];
 const pending = { meta:false, entries:false };
+let sessionEpoch = 0;
+const activeSession = epoch => !!user && epoch === sessionEpoch;
 
 function metaOnly(){ const m={}; META_FIELDS.forEach(k=>m[k]=db[k] ?? null); return m; }
 function fail(e){ console.error(e); toast('⚠ Error al guardar: '+(e.code||e.message)); }
@@ -699,29 +703,84 @@ function keepLocal(e){
 }
 // Asegura que el historial está descargado desde la fecha "from". Devuelve true si ya está todo.
 async function ensureLoaded(from){
-  if (!entriesRef || from >= olderFrom) return true;
-  while (loadingOlder) await loadingOlder.catch(()=>{});
+  if (!entriesRef || !user) return false;
+  const epoch = sessionEpoch;
+  if (from >= olderFrom) return true;
+  while (loadingOlder) { await loadingOlder.catch(()=>{}); if (!activeSession(epoch)) return false; }
   if (from >= olderFrom) return true;
   const to = olderFrom;
   loadingOlder = getDocs(query(entriesRef, where('start','>=',from), where('start','<',to)))
-    .then(snap => { snap.docs.forEach(d => older.set(d.id, d.data())); olderFrom = from; });
+    .then(snap => { if (!activeSession(epoch)) return; snap.docs.forEach(d => older.set(d.id, d.data())); olderFrom = from; });
   try { await loadingOlder; } catch(e){ toast('⚠ No se pudo cargar el historial: '+(e.code||e.message)); return false; }
-  finally { loadingOlder = null; }
+  finally { if (activeSession(epoch)) loadingOlder = null; }
+  if (!activeSession(epoch)) return false;
   rebuildEntries(); renderAll(); return true;
 }
 const historyNote = () => `<div class="empty">⏳ Descargando historial…</div>`;
 
+// Validación completa antes de cualquier reemplazo destructivo. No ejecutar código ni aceptar IDs de ruta.
+function validateBackup(raw){
+  const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+  const validId = x => typeof x === 'string' && x.length > 0 && x.length <= 256 && !/[\/\x00-\x1f]/.test(x) && x !== '.' && x !== '..' && !/^__.*__$/.test(x);
+  const optionalId = x => x == null || validId(x);
+  const number = x => typeof x === 'number' && Number.isFinite(x);
+  const assert = ok => { if (!ok) throw new Error('Estructura de copia no válida'); };
+  assert(object(raw) && Array.isArray(raw.clients) && Array.isArray(raw.entries));
+  assert(raw.schema == null || raw.schema === SCHEMA);
+  const d = migrate(Object.fromEntries([...META_FIELDS, 'entries'].filter(k => Object.hasOwn(raw,k)).map(k => [k,raw[k]])));
+  for (const kind of ['clients','projects','tasks','entries']){
+    assert(Array.isArray(d[kind]));
+    const ids = new Set();
+    for (const item of d[kind]){
+      assert(object(item));
+      if (kind === 'entries' && !item.id) item.id = uid();
+      assert(validId(item.id) && !ids.has(item.id)); ids.add(item.id);
+      if (kind === 'entries'){
+        assert(number(item.start) && number(item.end) && item.end >= item.start);
+        assert(['clientId','projectId','taskId'].every(k => optionalId(item[k])));
+        assert(item.note == null || (typeof item.note === 'string' && item.note.length <= 10000));
+        assert(item.rate == null || number(item.rate));
+        assert(item.rateManual == null || typeof item.rateManual === 'boolean');
+        assert(Object.keys(item).every(k=>['id','start','end','clientId','projectId','taskId','note','rate','rateManual'].includes(k)));
+      } else {
+        assert(typeof item.name === 'string' && item.name.trim().length > 0 && item.name.length <= 1000);
+        assert(item.rate == null || number(item.rate));
+        if (kind === 'projects') assert(validId(item.clientId));
+        if (kind === 'tasks') assert(validId(item.projectId));
+      }
+    }
+  }
+  if (d.running != null){
+    assert(object(d.running) && number(d.running.start));
+    assert(['clientId','projectId','taskId'].every(k => optionalId(d.running[k])));
+    assert(d.running.note == null || typeof d.running.note === 'string');
+  }
+  assert(d.lastSel == null || (object(d.lastSel) && ['clientId','projectId','taskId'].every(k => optionalId(d.lastSel[k]))));
+  assert(d.lastBackup == null || number(d.lastBackup));
+  assert(d.clients.length <= 1000 && d.projects.length <= 5000 && d.tasks.length <= 10000);
+  const bytes = x => new TextEncoder().encode(JSON.stringify(x)).length;
+  assert(bytes(Object.fromEntries(META_FIELDS.map(k=>[k,d[k]]))) < 800000);
+  assert(d.entries.every(e=>bytes(e) < 20000));
+  d.entries = d.entries.map(e => ({note:'',clientId:null,projectId:null,taskId:null,...e}));
+  return d;
+}
 // Reemplazar TODOS los datos (importar copia / borrar todo)
 async function replaceAll(d){
-  d = migrate(d);
-  const old = await getDocs(entriesRef);
-  const entries = d.entries.map(e => ({ note:'', projectId:null, taskId:null, ...e, id: e.id || uid() }));
-  const ops = [ ...old.docs.map(s => b => b.delete(s.ref)),
-                ...entries.map(e => b => b.set(doc(entriesRef, e.id), e)) ];
-  for (let i=0; i<ops.length; i+=400){ const b=writeBatch(fs); ops.slice(i,i+400).forEach(f=>f(b)); await b.commit(); }
+  d = validateBackup(d);
+  const epoch = sessionEpoch, entryTarget = entriesRef, metaTarget = metaRef;
+  if (!activeSession(epoch) || !entryTarget || !metaTarget || !navigator.onLine) throw new Error('Se necesita una sesión activa con conexión');
+  const old = await getDocsFromServer(entryTarget);
+  if (!activeSession(epoch)) throw new Error('La sesión ha cambiado');
+  const entries = d.entries;
+  const incoming = new Set(entries.map(e=>e.id));
+  // Escribir primero: si un nuevo registro es rechazado, no borrar los anteriores.
+  const ops = [ ...entries.map(e => b => b.set(doc(entryTarget, e.id), e)),
+                ...old.docs.filter(s=>!incoming.has(s.id)).map(s => b => b.delete(s.ref)) ];
+  for (let i=0; i<ops.length; i+=400){ if (!activeSession(epoch)) throw new Error('La sesión ha cambiado'); const b=writeBatch(fs); ops.slice(i,i+400).forEach(f=>f(b)); await b.commit(); }
+  if (!activeSession(epoch)) throw new Error('La sesión ha cambiado');
   db = { ...d, entries: [] };
   older.clear(); olderFrom = cutoff; rebuildEntries();
-  await setDoc(metaRef, metaOnly());
+  await setDoc(metaTarget, metaOnly());
 }
 function setSync(){
   const busy = pending.meta || pending.entries;
@@ -735,13 +794,15 @@ addEventListener('online', setSync); addEventListener('offline', setSync);
 function startListeners(){
   metaRef = doc(fs, 'users', user.uid);
   entriesRef = collection(metaRef, 'entries');
+  const epoch = sessionEpoch;
   let first = true;
   unsubs.push(onSnapshot(metaRef, { includeMetadataChanges:true }, async snap => {
+    if (!activeSession(epoch)) return;
     pending.meta = snap.metadata.hasPendingWrites; setSync();
     if (!snap.exists()){
       if (!first || snap.metadata.fromCache) return; // esperamos respuesta del servidor antes de decidir que está vacío
       first = false;
-      await firstRun(); return;
+      await firstRun(epoch); return;
     }
     first = false;
     const m = migrate(snap.data());
@@ -750,22 +811,25 @@ function startListeners(){
     $('#gate').hidden = true;
     renderAll();
     if (!wasHidden && !db.clients.length) document.querySelector('#tabs [data-tab="clients"]').click();
-  }, e => showGate('No se pudo leer la base de datos: <b>'+esc(e.code||e.message)+'</b><br>Revisa las reglas de Firestore (README, paso 4).', true)));
+  }, e => activeSession(epoch) && showGate('No se pudo leer la base de datos: <b>'+esc(e.code||e.message)+'</b><br>Revisa las reglas de Firestore (README, paso 4).', true)));
   resetEntries();
   unsubs.push(onSnapshot(query(entriesRef, where('start','>=',cutoff)), { includeMetadataChanges:true }, snap => {
+    if (!activeSession(epoch)) return;
     pending.entries = snap.metadata.hasPendingWrites; setSync();
     recent = snap.docs.map(s => s.data());
     rebuildEntries(); renderAll();
   }));
 }
 // Primera vez con esta cuenta: se crea la base de datos, y si hay datos de la v0.1 en este navegador, se ofrecen para subir
-async function firstRun(){
+async function firstRun(epoch){
   let legacy=null;
   try { legacy = JSON.parse(localStorage.getItem(LEGACY_KEY)); } catch(e){}
   if (legacy?.entries && (legacy.entries.length || legacy.clients?.length) &&
       await uiConfirm('Datos de la versión anterior', `He encontrado datos guardados en este navegador: ${legacy.clients.length} cliente(s) y ${legacy.entries.length} registro(s). ¿Subirlos a tu base de datos en la nube?`, { ok:'Subir', cancel:'No, empezar de cero' })){
-    await replaceAll(legacy); toast('Datos subidos a la nube ☁');
+    if (!activeSession(epoch)) return;
+    try { await replaceAll(legacy); toast('Datos subidos a la nube ☁'); } catch(e){ fail(e); showGate('No se pudo importar la copia anterior. Recarga y vuelve a intentarlo.', true); }
   } else {
+    if (!activeSession(epoch)) return;
     db = emptyDb(); await setDoc(metaRef, metaOnly());
   }
 }
@@ -775,12 +839,12 @@ if (!configured){
 } else {
   const app = initializeApp(firebaseConfig);
   auth = getAuth(app); auth.languageCode = 'es';
-  fs = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
-  if (new URLSearchParams(location.search).has('emulator')){   // solo para pruebas locales
-    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings:true });
-    connectFirestoreEmulator(fs, '127.0.0.1', 8080);
-    window.__testLogin = (sub, email) => signInWithCredential(auth, GoogleAuthProvider.credential(JSON.stringify({ sub, email, email_verified:true })));
+  // App Check se activa únicamente con una clave pública reCAPTCHA registrada en Firebase.
+  if (firebaseConfig.appCheckSiteKey) {
+    const { initializeAppCheck, ReCaptchaV3Provider } = await import('https://www.gstatic.com/firebasejs/12.19.0/firebase-app-check.js');
+    initializeAppCheck(app, {provider: new ReCaptchaV3Provider(firebaseConfig.appCheckSiteKey), isTokenAutoRefreshEnabled: true});
   }
+  fs = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
   $('#loginBtn').onclick = async () => {
     const p = new GoogleAuthProvider();
     try { await signInWithPopup(auth, p); }
@@ -791,15 +855,25 @@ if (!configured){
   };
   $('#logoutBtn').onclick = async () => { if (await uiConfirm('¿Cerrar sesión?', esc(user?.email || ''), { ok:'Cerrar sesión' })) signOut(auth); };
   onAuthStateChanged(auth, u => {
-    unsubs.forEach(f=>f()); unsubs=[]; db=emptyDb(); user=u;
+    sessionEpoch++;
+    showGate(u ? 'Cargando tus datos…' : 'Entra con tu cuenta de Google para ver tus tiempos.', !u);
+    unsubs.forEach(f=>f()); unsubs=[]; metaRef=entriesRef=null; db=emptyDb(); user=u;
+    loadingOlder=null; resetEntries(); pending.meta=pending.entries=false;
+    closePop(); pendingName=null; editing=null; fromRunning=false;
+    for (const d of document.querySelectorAll('dialog[open]')) d.close('cancel');
+    for (const el of document.querySelectorAll('main input:not([type=checkbox]):not([type=color]), dialog input:not([type=checkbox]), textarea')) el.value='';
+    for (const sel of document.querySelectorAll('#tClient,#tProject,#tTask,#dClient,#dProject,#dTask,#eClient,#rClient')) { sel.value=''; syncPicker(sel); }
+    $('#logoutBtn').textContent='·'; $('#logoutBtn').title='Cerrar sesión';
+    renderAll(); setSync();
     if (!u){ metaRef=entriesRef=null; showGate('Entra con tu cuenta de Google para ver tus tiempos.', true); return; }
-    if (!u.emailVerified){ signOut(auth); showGate('Tu email no está verificado. Verifica tu cuenta de Google.', true); return; }
+    if (!u.emailVerified || !u.providerData.some(p => p.providerId === 'google.com')){ signOut(auth); showGate('Tu email no está verificado. Verifica tu cuenta de Google.', true); return; }
     const nm = (u.displayName || u.email || '?').trim();
     const initials = nm.split(/[\s@.]+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join('');
     const av = $('#logoutBtn'); av.textContent = initials;
     if (u.photoURL){   // foto de la cuenta de Google (si falla, se quedan las iniciales)
       const img = new Image(); img.alt = ''; img.referrerPolicy = 'no-referrer';
-      img.onload = () => { av.textContent = ''; av.append(img); };
+      const epoch = sessionEpoch;
+      img.onload = () => { if (activeSession(epoch)) { av.textContent = ''; av.append(img); } };
       img.src = u.photoURL;
     }
     $('#logoutBtn').title = `${u.email || ''} · Cerrar sesión`;
@@ -834,7 +908,7 @@ function filterEntries(kind, from, to, clientId){
 
 /* ---------- Selects ---------- */
 function fillSelect(sel, items, placeholder, value){
-  sel.innerHTML = `<option value="">${esc(placeholder)}</option>` + items.map(i=>`<option value="${i.id}"${i.color?` data-color="${esc(i.color)}"`:''}>${esc(i.name)}</option>`).join('');
+  sel.innerHTML = `<option value="">${esc(placeholder)}</option>` + items.map(i=>`<option value="${esc(i.id)}"${i.color?` data-color="${safeColor(i.color)}"`:''}>${esc(i.name)}</option>`).join('');
   if (value && items.some(i=>i.id===value)) sel.value=value;
   syncPicker(sel);
 }
@@ -847,8 +921,10 @@ const NEW = '__new';
 function addNewOption(sel, label){ sel.insertAdjacentHTML('beforeend', `<option value="${NEW}">+ ${label}</option>`); }
 // Crea el cliente/proyecto/tarea con el nombre escrito en el buscador (o lo pide). Devuelve su id, o null si se cancela.
 async function createInline(kind, parentId){
+  const epoch = sessionEpoch;
   let name = pendingName; pendingName = null;
   if (name == null) name = await uiPrompt({ clients:'Nuevo cliente', projects:'Nuevo proyecto', tasks:'Nueva tarea' }[kind], { placeholder:'Nombre', ok:'Crear' });
+  if (!activeSession(epoch)) return null;
   name = (name || '').trim();
   if (!name) return null;
   const parentKey = { projects:'clientId', tasks:'projectId' }[kind];
@@ -944,7 +1020,7 @@ function renderToday(){
   const onPath = (k, v) => r && r[k] === v;
   const leafs = items => items.sort((a,b) => b.start - a.start).map(e => entryRow(e, 'leaf')).join('');
   const head = (key, lvl, name, ms, { dot, open, sub, cls='' } = {}) =>
-    `<div class="grp lvl${lvl}${open?' open':''} ${cls}"><div class="gh" data-tog="${key}">${ICON.chev}${dot?`<span class="dot" style="background:${esc(dot)}"></span>`:''}
+    `<div class="grp lvl${lvl}${open?' open':''} ${cls}"><div class="gh" data-tog="${esc(key)}">${ICON.chev}${dot?`<span class="dot" style="background:${safeColor(dot)}"></span>`:''}
       <div class="gn"><span class="n">${name}</span>${sub?`<span class="gs">${sub}</span>`:''}</div><span class="gt">${fmtDur(ms)}</span></div><div class="gb">`;
   let html = '';
   // "Sin asignar" siempre arriba y visible
@@ -979,12 +1055,14 @@ function tick(){
 setInterval(tick, 1000);
 
 async function startTimer(vals){
+  const epoch = sessionEpoch; if (!activeSession(epoch)) return;
   const r = db.running;
   if (r){
     const h = (Date.now()-r.start)/3600000;
     if (h >= LONG_TIMER_H){
       await uiAlert('¿Te lo dejaste encendido?', `Hay un temporizador en marcha desde el ${new Date(r.start).toLocaleString('es-ES')} (${fmtDur(Date.now()-r.start)}). Revisa su hora de fin y guárdalo antes de empezar otro.`);
-      return reviewRunning();
+      if (activeSession(epoch)) return reviewRunning();
+      return;
     }
     if (!await uiConfirm('Ya hay un temporizador en marcha', `${esc(labelOf(r))} · ${fmtDur(Date.now()-r.start)}.<br>¿Pararlo, guardarlo y empezar el nuevo?`, { ok:'Parar y empezar' })) return;
     stopTimer(true);
@@ -1033,13 +1111,13 @@ function entryRow(e, mode){
   const title = leaf ? range : e.clientId ? esc(labelOf(e)).replace(/ › /g,' · ') : '<span class="unassigned">Sin asignar</span><span class="tag">completar</span>';
   const sub = leaf ? esc(e.note || '') : range + (e.note ? ' · ' + esc(e.note) : '');
   return `<div class="entry">
-    ${leaf ? '' : `<span class="dot" style="background:${esc(c?.color||'var(--warn)')}"></span>`}
+    ${leaf ? '' : `<span class="dot" style="background:${safeColor(c?.color, 'var(--warn)')}"></span>`}
     <div class="info"><div class="t${leaf?' num':''}">${title}</div>${sub?`<div class="s">${sub}</div>`:''}</div>
     <span class="dur">${fmtDur(e.end-e.start)}</span>
     <div class="acts">
-      ${leaf?`<button class="ib" data-act="cont" data-id="${e.id}" title="Continuar con esta tarea">${ICON.cont}</button>`:''}
-      <button class="ib" data-act="edit" data-id="${e.id}" title="Editar">${ICON.edit}</button>
-      <button class="ib danger" data-act="del" data-id="${e.id}" title="Borrar">${ICON.del}</button>
+      ${leaf?`<button class="ib" data-act="cont" data-id="${esc(e.id)}" title="Continuar con esta tarea">${ICON.cont}</button>`:''}
+      <button class="ib" data-act="edit" data-id="${esc(e.id)}" title="Editar">${ICON.edit}</button>
+      <button class="ib danger" data-act="del" data-id="${esc(e.id)}" title="Borrar">${ICON.del}</button>
     </div></div>`;
 }
 document.addEventListener('click', ev => {
@@ -1122,11 +1200,11 @@ function renderReports(){
   const list = filterEntries($('#rRange').value, $('#rFrom').value, $('#rTo').value, cSel.value);
   if (!list){ $('#rTable').innerHTML=historyNote(); return; }
   if (!list.length){ $('#rTable').textContent='No hay registros en este periodo.'; return; }
-  const tree={};
+  const tree=Object.create(null);
   list.forEach(e=>{
     const ms=e.end-e.start, eur=amountOf(e);
-    const c=(tree[e.clientId||''] ??= {ms:0, eur:0, p:{}}); c.ms+=ms; c.eur+=eur;
-    const p=(c.p[e.projectId||''] ??= {ms:0, eur:0, t:{}}); p.ms+=ms; p.eur+=eur;
+    const c=(tree[e.clientId||''] ??= {ms:0, eur:0, p:Object.create(null)}); c.ms+=ms; c.eur+=eur;
+    const p=(c.p[e.projectId||''] ??= {ms:0, eur:0, t:Object.create(null)}); p.ms+=ms; p.eur+=eur;
     const t=(p.t[e.taskId||''] ??= {ms:0, eur:0}); t.ms+=ms; t.eur+=eur;
   });
   const money = v => v ? fmtMoney(v) : '—';
@@ -1135,7 +1213,7 @@ function renderReports(){
     const cl=client(cid);
     totMs+=c.ms; totEur+=c.eur;
     const name = cid ? esc(cl?.name??'(eliminado)') : '<span class="unassigned">⚠ Sin asignar</span>';
-    html+=`<tr class="l1"><td><span class="dot" style="background:${esc(cl?.color||'#d9730d')}"></span>${name}</td><td class="r">${fmtDur(c.ms)}</td><td class="r">${fmtHours(c.ms)}</td><td class="r">${money(c.eur)}</td></tr>`;
+    html+=`<tr class="l1"><td><span class="dot" style="background:${safeColor(cl?.color, '#d9730d')}"></span>${name}</td><td class="r">${fmtDur(c.ms)}</td><td class="r">${fmtHours(c.ms)}</td><td class="r">${money(c.eur)}</td></tr>`;
     Object.entries(c.p).sort((a,b)=>b[1].ms-a[1].ms).forEach(([pid,p])=>{
       html+=`<tr class="l2"><td>${esc(project(pid)?.name??'Sin proyecto')}</td><td class="r">${fmtDur(p.ms)}</td><td class="r">${fmtHours(p.ms)}</td><td class="r">${money(p.eur)}</td></tr>`;
       const tks=Object.entries(p.t);
@@ -1149,13 +1227,18 @@ function renderReports(){
     <tbody>${html}</tbody><tfoot><tr class="l1"><td><b>Total</b></td><td class="r"><b>${fmtDur(totMs)}</b></td><td class="r"><b>${fmtHours(totMs)}</b></td><td class="r"><b>${totEur?fmtMoney(totEur):'—'}</b></td></tr></tfoot></table>`;
 }
 function toCsv(list){
-  const q = v => `"${String(v??'').replace(/"/g,'""')}"`;
+  const q = (v, guard) => {
+    let text = String(v ?? '');
+    // Excel y otros lectores pueden interpretar texto como fórmulas incluso entre comillas.
+    if (guard && typeof v === 'string' && /^[\s\uFEFF]*[=+\-@]/.test(text)) text = "'" + text;
+    return `"${text.replace(/"/g,'""')}"`;
+  };
   const rows=[['Fecha','Inicio','Fin','Horas','Cliente','Proyecto','Tarea','Nota','Tarifa €/h','Importe €']];
   list.slice().sort((a,b)=>a.start-b.start).forEach(e=>{
     const c=client(e.clientId), h=(e.end-e.start)/3600000, rate=effRate(e);
     rows.push([dateStr(e.start), timeStr(e.start), timeStr(e.end), h.toFixed(2).replace('.',','), e.clientId ? c?.name : 'Sin asignar', project(e.projectId)?.name, task(e.taskId)?.name, e.note, rate?String(rate).replace('.',','):'', rate?(rate*h).toFixed(2).replace('.',','):'']);
   });
-  return '﻿' + rows.map(r=>r.map(q).join(';')).join('\r\n'); // ; y BOM para que Excel en español lo abra bien
+  return '﻿' + rows.map(r=>r.map((v,i)=>q(v,i>=4 && i<=7)).join(';')).join('\r\n'); // ; y BOM para que Excel en español lo abra bien
 }
 $('#rCsv').onclick = async () => {
   const args=[$('#rRange').value,$('#rFrom').value,$('#rTo').value,$('#rClient').value];
@@ -1205,10 +1288,10 @@ function rateShort(kind, x){
 function itemControls(kind, x){
   const inh = kind!=='clients' && !hasRate(x);
   return `<span class="ctrls">
-    <button class="rbtn${inh?' inh':hasRate(x)&&(kind!=='clients'||+x.rate)?' set':''}" data-c="rate" data-k="${kind}" data-id="${x.id}" title="Precio por hora: ${rateLabel(kind,x)}">${rateShort(kind,x)}</button>
-    <button class="ib" data-c="rename" data-k="${kind}" data-id="${x.id}" title="Renombrar">${ICON.edit}</button>
-    <button class="ib" data-c="archive" data-k="${kind}" data-id="${x.id}" title="${x.archived?'Recuperar':'Archivar'}">${x.archived?ICON.restore:ICON.archive}</button>
-    <button class="ib danger" data-c="delete" data-k="${kind}" data-id="${x.id}" title="Borrar">${ICON.del}</button></span>`;
+    <button class="rbtn${inh?' inh':hasRate(x)&&(kind!=='clients'||+x.rate)?' set':''}" data-c="rate" data-k="${kind}" data-id="${esc(x.id)}" title="Precio por hora: ${rateLabel(kind,x)}">${rateShort(kind,x)}</button>
+    <button class="ib" data-c="rename" data-k="${kind}" data-id="${esc(x.id)}" title="Renombrar">${ICON.edit}</button>
+    <button class="ib" data-c="archive" data-k="${kind}" data-id="${esc(x.id)}" title="${x.archived?'Recuperar':'Archivar'}">${x.archived?ICON.restore:ICON.archive}</button>
+    <button class="ib danger" data-c="delete" data-k="${kind}" data-id="${esc(x.id)}" title="Borrar">${ICON.del}</button></span>`;
 }
 function renderClients(){
   const show=$('#showArchived').checked;
@@ -1217,7 +1300,7 @@ function renderClients(){
   if (!db.clients.length){ $('#cTree').textContent='Aún no tienes clientes. Crea el primero arriba.'; return; }
   // Horas del periodo elegido, por cliente / proyecto / tarea
   const list = filterEntries(cPeriod);
-  const tot = { c:{}, p:{}, t:{} };
+  const tot = { c:Object.create(null), p:Object.create(null), t:Object.create(null) };
   (list || []).forEach(e => { const ms=e.end-e.start;
     if (e.clientId) tot.c[e.clientId]=(tot.c[e.clientId]||0)+ms;
     if (e.projectId) tot.p[e.projectId]=(tot.p[e.projectId]||0)+ms;
@@ -1225,8 +1308,8 @@ function renderClients(){
   const hrs = (k, id) => !list ? '…' : tot[k][id] ? fmtDur(tot[k][id]) : '—';
   const row = (lvl, key, kind, x, nameHtml, kids) => `
     <div class="grp lvl${lvl}${key && isOpen(key) ? ' open' : ''}${x.archived?' archived':''}">
-      <div class="gh"${key?` data-tog="${key}"`:''}>${key ? ICON.chev : '<span class="nochev"></span>'}
-        ${kind==='clients' ? `<button class="cdot" data-colorpick="${x.id}" style="background:${esc(x.color)}" title="Cambiar color"></button>` : ''}
+      <div class="gh"${key?` data-tog="${esc(key)}"`:''}>${key ? ICON.chev : '<span class="nochev"></span>'}
+        ${kind==='clients' ? `<button class="cdot" data-colorpick="${esc(x.id)}" style="background:${safeColor(x.color)}" title="Cambiar color"></button>` : ''}
         <div class="gn"><span class="n">${nameHtml}</span><span class="gs num">${hrs(kind[0], x.id)}</span></div>
         ${itemControls(kind, x)}
       </div>${key ? `<div class="gb">${kids}</div>` : ''}
@@ -1234,15 +1317,17 @@ function renderClients(){
   $('#cTree').innerHTML = vis(db.clients).map(c => row(1, `k:c:${c.id}`, 'clients', c, esc(c.name),
     vis(db.projects.filter(p=>p.clientId===c.id)).map(p => row(2, `k:p:${p.id}`, 'projects', p, esc(p.name),
       vis(db.tasks.filter(t=>t.projectId===p.id)).map(t => row(3, null, 'tasks', t, esc(t.name), '')).join('')
-      + `<button class="addbtn" data-c="addTask" data-id="${p.id}">+ Tarea</button>`)).join('')
-    + `<button class="addbtn" data-c="addProject" data-id="${c.id}">+ Proyecto</button>`)).join('');
+      + `<button class="addbtn" data-c="addTask" data-id="${esc(p.id)}">+ Tarea</button>`)).join('')
+    + `<button class="addbtn" data-c="addProject" data-id="${esc(c.id)}">+ Proyecto</button>`)).join('');
 }
 $('#cTree').addEventListener('click', ev => {
   const b = ev.target.closest('[data-colorpick]'); if (b) openColorPop(b, b.dataset.colorpick);
 });
 $('#cTree').addEventListener('click', async ev => {
   const b=ev.target.closest('[data-c]'); if(!b) return;
+  const epoch = sessionEpoch; if (!activeSession(epoch)) return;
   const {c:cmd, k:kind, id}=b.dataset;
+  if (kind && !['clients','projects','tasks'].includes(kind)) return;
   const x = kind ? byId(db[kind], id) : null;
   const openKey = k => { openState[k] = true; try { localStorage.setItem('tempomiq.open', JSON.stringify(openState)); } catch(e){} };
   if (cmd==='addProject'){ const n=await uiPrompt(`Nuevo proyecto de ${client(id)?.name||''}`, { placeholder:'Nombre del proyecto', ok:'Crear' }); if(!n?.trim()) return;
@@ -1270,6 +1355,7 @@ $('#cTree').addEventListener('click', async ev => {
       try { used = !(await getDocs(query(entriesRef, where(field,'==',id), limit(1)))).empty; }
       catch(e){ return uiAlert('No se pudo comprobar', 'No sé si tiene registros (¿sin conexión?). Inténtalo más tarde.'); }
     }
+    if (!activeSession(epoch)) return;
     if (used) return uiAlert('No se puede borrar', 'Tiene registros de tiempo. Puedes <b>archivarlo</b> para ocultarlo, o borrar antes esos registros.');
     if (!await uiConfirm(`¿Borrar «${esc(x.name)}»?`, kind!=='tasks' ? 'También se borrará todo lo que contiene.' : '', { ok:'Borrar', danger:true })) return;
     if (kind==='clients'){ const pids=db.projects.filter(p=>p.clientId===id).map(p=>p.id); db.tasks=db.tasks.filter(t=>!pids.includes(t.projectId)); db.projects=db.projects.filter(p=>p.clientId!==id); }
@@ -1281,15 +1367,17 @@ $('#cTree').addEventListener('click', async ev => {
 
 // Tras cambiar un precio: ¿recalcular los registros ya guardados?
 async function applyRateToExisting(kind, id){
+  const epoch = sessionEpoch, target = entriesRef;
   const field={clients:'clientId',projects:'projectId',tasks:'taskId'}[kind];
   if (!await uiConfirm('¿Aplicar también a lo ya registrado?', 'El nuevo precio se usará en los registros <b>nuevos</b>. ¿Quieres aplicarlo también a los registros <b>ya guardados</b> de ' +
       ({clients:'este cliente',projects:'este proyecto',tasks:'esta tarea'}[kind]) + '?<br>Los registros con un precio puesto a mano no se tocan.', { ok:'Sí, aplicar a todo', cancel:'Solo a los nuevos' })) return;
-  if (!await ensureLoaded(0)) return;
+  if (!await ensureLoaded(0) || !activeSession(epoch)) return;
   const changed = db.entries.filter(e => e[field]===id && !e.rateManual).filter(e => {
     const r = rateFor(e.clientId, e.projectId, e.taskId);
     if (e.rate === r) return false; e.rate = r; e.rateManual = false; return true;
   });
-  for (let i=0; i<changed.length; i+=400){ const b=writeBatch(fs); changed.slice(i,i+400).forEach(e=>b.set(doc(entriesRef,e.id), e)); await b.commit().catch(fail); }
+  for (let i=0; i<changed.length; i+=400){ if (!activeSession(epoch)) return; const b=writeBatch(fs); changed.slice(i,i+400).forEach(e=>b.set(doc(target,e.id), e)); await b.commit().catch(fail); }
+  if (!activeSession(epoch)) return;
   renderAll(); toast(`${changed.length} registro(s) actualizado(s)`);
 }
 
@@ -1304,9 +1392,11 @@ $('#expCsv').onclick = async () => (await ensureLoaded(0)) && download(`tiempos_
 $('#impJson').onclick = () => $('#impFile').click();
 $('#impFile').onchange = async ev => {
   const f=ev.target.files[0]; ev.target.value=''; if(!f) return;
+  const epoch = sessionEpoch;
   let d;
-  try{ d=JSON.parse(await f.text()); if (!Array.isArray(d.entries) || !Array.isArray(d.clients)) throw 0; }
+  try{ if (f.size > 25*1024*1024) throw new Error('Copia demasiado grande'); d=validateBackup(JSON.parse(await f.text())); }
   catch(e){ return uiAlert('Archivo no válido', 'El archivo no es una copia del temporizador.'); }
+  if (!activeSession(epoch)) return;
   if (!await uiConfirm('¿Importar esta copia?', `Tiene ${d.clients.length} cliente(s) y ${d.entries.length} registro(s). Se <b>reemplazarán</b> todos los datos actuales.`, { ok:'Importar', danger:true })) return;
   try{ await replaceAll(d); toast('Copia importada'); } catch(e){ fail(e); }
 };
@@ -1317,7 +1407,7 @@ $('#wipe').onclick = async () => {
 };
 function renderData(){
   $('#lastBackup').textContent = db.lastBackup ? new Date(db.lastBackup).toLocaleString('es-ES') : 'nunca';
-  $('#info').innerHTML = `Versión ${APP_VERSION} · esquema de datos ${db.schema}<br>${db.clients.length} clientes · ${db.projects.length} proyectos · ${db.tasks.length} tareas · ${db.entries.length} registros cargados<br>
+  $('#info').innerHTML = `Versión ${APP_VERSION} · esquema de datos ${esc(db.schema)}<br>${db.clients.length} clientes · ${db.projects.length} proyectos · ${db.tasks.length} tareas · ${db.entries.length} registros cargados<br>
     Al abrir se cargan los registros desde el ${new Date(cutoff||calcCutoff()).toLocaleDateString('es-ES')}; lo anterior se descarga solo cuando lo consultas.`;
 }
 
@@ -1338,3 +1428,4 @@ try{ const t=localStorage.getItem('temporizador.tab'); if(t) document.querySelec
 </script>
 </body>
 </html>
+

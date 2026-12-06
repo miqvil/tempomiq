@@ -3,7 +3,7 @@
 App para medir el tiempo dedicado a cada **cliente › proyecto › tarea**.
 Gratis: el código está en GitHub, la web en GitHub Pages y los datos en Firebase (Google).
 
-## Qué hace (v0.6.0)
+## Qué hace (v0.6.1)
 
 - Iniciar/parar el temporizador en tiempo real, **sincronizado entre dispositivos** (lo inicias en el móvil y lo paras en el PC).
 - Añadir, editar y borrar registros de tiempo a mano.
@@ -45,7 +45,7 @@ users/{tu-id}/entries/{id}    → un documento por cada registro de tiempo
 2. **Authentication** (menú *Compilación / Build*) → *Comenzar* → *Método de acceso* → **Google** → *Habilitar* → *Guardar*.
 3. **Firestore Database** → *Crear base de datos* → ubicación en Europa (por ejemplo, `europe-southwest1`, que es Madrid) → *modo producción*.
 4. En Firestore, pestaña **Reglas**: borra lo que haya, pega el contenido de `firestore.rules` y pulsa *Publicar*.
-   Cualquier cuenta de Google puede entrar, pero cada una solo ve sus propios datos. Si prefieres limitarlo a una lista de personas, sigue la opción del final del archivo de reglas.
+   Cualquier cuenta de Google puede entrar, pero cada una solo ve sus propios datos. Consulta [SECURITY.md](SECURITY.md) para verificar las reglas, App Check, límites y despliegue sin costes.
 5. En **Authentication → Configuración → Dominios autorizados**, añade `TU_USUARIO.github.io`.
 6. En **⚙ Configuración del proyecto → Tus apps**, pulsa el icono web `</>` → registra la app (sin Hosting) → copia el bloque `firebaseConfig` → pégalo en `firebase-config.js`.
 
@@ -95,6 +95,8 @@ Antes de un cambio grande, exporta una copia JSON (pestaña *Datos*) por si acas
 
 ## Historial de versiones
 
+- **0.6.1**: Refuerzo de seguridad en el cliente y reglas propuestas de Firestore. Véase SECURITY.md.
+
 - **0.6.0**: Listas plegables con totales (Hoy y Clientes), desplegables propios con buscador y "Crear «…»", ventanas propias en lugar de las del navegador, diseño a dos columnas en escritorio, icono de vinculado en precios heredados, foto de Google, colores predefinidos.
 - **0.5.2**: Icono propio y app instalable (escritorio y móvil).
 - **0.5.1**: Grises más legibles y opción "+ Nuevo…" en los desplegables de cliente, proyecto y tarea.
@@ -104,3 +106,4 @@ Antes de un cambio grande, exporta una copia JSON (pestaña *Datos*) por si acas
 - **0.2.2**: Multiusuario (cualquier cuenta de Google, datos aislados por usuario).
 - **0.2.0**: Datos en Firebase con acceso mediante Google, sincronización en tiempo real y modo sin conexión. Ofrece subir los datos de la v0.1 guardados en el navegador.
 - **0.1.0**: MVP con los datos en el navegador.
+
